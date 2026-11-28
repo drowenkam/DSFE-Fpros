@@ -1,16 +1,5 @@
-/* DSFE-Fpros cache reset — 2026-11-14.
-   Legacy multi-file assets are retired. Navigation always requests the current HTML.
-   LocalStorage SBA scores are not touched. */
-self.addEventListener('install',event=>{self.skipWaiting()});
-self.addEventListener('activate',event=>{event.waitUntil((async()=>{
- const keys=await caches.keys();
- await Promise.all(keys.filter(k=>k==='fpros-complete-reset-20261114-v3'||k==='fpros-clean-20261114-v1').map(k=>caches.delete(k)));
- await self.clients.claim();
-})())});
-self.addEventListener('fetch',event=>{
- const request=event.request;
- if(request.mode!=='navigate'||request.method!=='GET')return;
- const url=new URL(request.url);
- if(url.origin!==self.location.origin||!url.pathname.toLowerCase().startsWith('/dsfe-fpros/'))return;
- event.respondWith(fetch(request,{cache:'no-store'}));
-});
+const VERSION='2026-11-28-r2', SCOPE=new URL(self.registration.scope).pathname, CORE='fpros-core-'+VERSION+'-'+SCOPE, ALL='fpros-all-'+VERSION+'-'+SCOPE;
+const ASSETS=['./','index.html','dashboard.html','notes.html','sba.html','site.css?v=20261128r2','app.js?v=20261128r2','bank.js?v=20261128r2','notes-data.js?v=20261128r2'];
+self.addEventListener('install',e=>e.waitUntil(caches.open(CORE).then(c=>c.addAll(ASSETS)).then(()=>self.skipWaiting())));
+self.addEventListener('activate',e=>e.waitUntil((async()=>{for(let k of await caches.keys()){if(k.startsWith('fpros-')&&k.endsWith('-'+SCOPE)&&k!==CORE&&k!==ALL)await caches.delete(k)}await self.clients.claim()})()));
+self.addEventListener('fetch',e=>{let r=e.request;if(r.method!=='GET'||new URL(r.url).origin!==self.location.origin)return;let u=new URL(r.url);if(!u.pathname.startsWith(new URL(self.registration.scope).pathname))return;e.respondWith((async()=>{let a=await caches.open(ALL),c=await caches.open(CORE);let cached=await a.match(r,{ignoreSearch:r.mode==='navigate'})||await c.match(r,{ignoreSearch:r.mode==='navigate'});if(r.mode==='navigate'){try{let n=await fetch(r);if(n.ok)return n;}catch{}return cached||await c.match('index.html')||Response.error();}if(cached){let range=r.headers.get('range');if(range&&u.pathname.endsWith('.pdf')){let bytes=await cached.arrayBuffer(),m=/^bytes=(\d+)-(\d*)$/.exec(range);if(m){let start=Number(m[1]),end=Math.min(m[2]?Number(m[2]):bytes.byteLength-1,bytes.byteLength-1);if(start<=end)return new Response(bytes.slice(start,end+1),{status:206,headers:{'Content-Type':'application/pdf','Content-Range':`bytes ${start}-${end}/${bytes.byteLength}`,'Content-Length':end-start+1,'Accept-Ranges':'bytes'}});}}return cached;}return fetch(r)})())});

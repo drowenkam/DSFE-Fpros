@@ -1,0 +1,64 @@
+F PROS / DSFE PART A — RELEASE 28 NOVEMBER 2026
+
+This is a complete, standalone static website. Do not upload the ZIP itself.
+All required files sit in the same directory as index.html. No build, npm,
+Git LFS, third-party CDN or folder creation is needed. Keep the exact names.
+
+BACK UP FIRST
+1. Open https://github.com/drowenkam/DSFE-Fpros (confirm this is your repository).
+2. Save any existing question-bank progress if the old site supports export.
+3. In Code, choose the green Code button > Download ZIP to retain a backup.
+4. Check Settings > Pages > Build and deployment. The recommended configuration
+   is Deploy from a branch, main (or your actual publishing branch), /(root).
+   If your current source is /docs, upload all files to that folder instead,
+   or deliberately switch Pages to /(root). Never mix source locations.
+
+RECOMMENDED: GITHUB DESKTOP (CLEAN REPLACEMENT)
+1. Extract this ZIP. Open the extracted folder; index.html must be visible.
+2. In GitHub Desktop, File > Clone repository; choose DSFE-Fpros.
+3. Repository > Show in Finder/Explorer. Confirm the repository and branch.
+4. Remove the old website content from the publishing directory, NOT .git.
+   Retain unrelated files, .github, custom-domain CNAME and repository metadata.
+   Paste every extracted file into the publishing directory (root or docs).
+   Replace files with matching names. If in doubt, leave unrelated files alone.
+5. Review the Changes list. Summary: F Pros final revision update 2026-11-28.
+   Commit to the publishing branch, then Push origin. Do not force push.
+6. Settings > Pages: verify the chosen branch and folder; open Actions to check
+   the Pages deployment is successful. Existing site address should stay the same.
+
+ALTERNATIVE: GITHUB WEBSITE (NO DESKTOP APP)
+1. Unzip, select the actual files (not the outer folder or the ZIP).
+2. Go to the publishing branch and root (or docs, as configured).
+3. Add file > Upload files. Drag in all extracted files; commit changes.
+   If upload fails, upload PDFs in two smaller batches, then upload index.html,
+   app.js, bank.js, notes-data.js, site.css, sw.js and the alias HTML files last.
+   Existing same-name files are replaced on commit. Old unreferenced files can
+   remain; they are not used by the new homepage. Do not delete the repository.
+4. Verify Settings > Pages and Actions as above.
+
+CHECK THE DEPLOYMENT
+- Visit https://drowenkam.github.io/DSFE-Fpros/?v=20261128r2#home
+- The heading should say 28 NOV 2026 / FINAL REVISION PLAN + RESOURCES.
+- SBA practice: Books I + II, all domains, Uncheck “Reserve final 180” and select All matching = 2,000 available.
+  Add Extra TMD = 2,040; Domain 8 alone = 140 with all three books selected.
+- Submit one answer, check feedback, next/previous, reload and check progress.
+- Chapter reader: open Domain 8 and Domain 1 in final supplement; search within.
+- PDF library: open all 10 PDFs. Historical pages 1–137 and 138–273 are split
+  for the GitHub browser limit. Cross-part links in historical PDF may not work.
+- Revision plan: choose 2 / 2.5 / 3 hours; launch the current week's unattempted questions, read linked chapters, review flags, and open two timed 90-item mock sessions (120 minutes each). Progress is automatically calculated from attempted IDs.
+- On iPhone/iPad, open Safari, Dashboard > Save all resources offline, wait for
+  completion, then test with Airplane Mode. Add to Home Screen if desired.
+  iOS may reclaim cache storage; keep downloaded PDFs as a fallback.
+- If old layout persists, try a private window first. Export progress before
+  clearing site data; old service workers and cached files can cause stale UI.
+  The new release stores scores under a new key because items were amended.
+  Scores do not sync between devices; export/import from this release is provided.
+
+TESTING LIMITS
+All 2,040 IDs, five non-empty options, matching keys for the 2,000 main items,
+PDF file sizes, source page counts and selected split-PDF renders were checked.
+Static JS syntax was checked. Live GitHub deployment and native Safari/offline
+behavior must be tested after upload; local browser navigation was blocked by
+this environment. The chapter reader uses extracted text; original PDFs retain
+figures and tables. Questions/answers are from the latest educational PDFs,
+not independently specialist-validated. Historical recalls are unauthenticated.
