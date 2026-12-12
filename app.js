@@ -19,7 +19,10 @@ window.addEventListener('storage',e=>{
  if(e.key===newKey)study=readSaved(newKey,study);
  if(e.key===storageKey){
   const next=readSaved(storageKey,store);
-  if(active&&!review&&(!next.sets[active]||next.sets[active].done)){store=next;route();return}
+  const current=running(),upcoming=Object.keys(next.sets).find(k=>!next.sets[k].done);
+  if(current!==upcoming||(upcoming&&next.sets[upcoming].pausedAt!==state(upcoming)?.pausedAt)){
+   store=next;study=readSaved(newKey,study);route();return
+  }
   store=next;applySchedule()
  }
 });
@@ -38,7 +41,9 @@ function route(){
  applySchedule();app.classList.remove('conceal');
  if(running()&&page!=='settings'){openSet(running());return}
  if(paired()&&page!=='settings'){app.innerHTML=pairCard();return}
- if(page==='day')dayPage(Math.max(0,Math.min(47,parseInt(key)||0)));
+ if(page==='paused-practice')parkedPractice();
+ else if(page==='paused-recall')parkedRecall();
+ else if(page==='day')dayPage(Math.max(0,Math.min(47,parseInt(key)||0)));
  else if(page==='retest')queueView();
  else if(page==='sheet')london();
  else if(page==='cases')caseDesk();
@@ -155,10 +160,12 @@ function startFree(pos){
 }
 function showStudy(){
  if(running()){alert('Finish your timed paper first.');return}
+ if(!study.current)return practice();
+ if(study.current.parked){delete study.current.parked;thawFocus('practice');save();history.replaceState(null,'','#quiz');nav('quiz');scrollTo(0,0)}
  let s=study.current,q=index.get(s.ids[s.idx]),i=s.idx,v=s.choice[i],checked=s.checked[i],r=record(q.id);
  const answered=Object.keys(s.checked).length;
  const correct=Object.keys(s.checked).filter(j=>s.choice[j]===index.get(s.ids[j]).k).length;
- app.innerHTML=`<div class="paper"><div class="row nav"><button onclick="practice('',true)">← Bank</button><b>${i+1} / ${s.ids.length}</b><button class="${r.flag?'tag':''}" onclick="toggleFlag()">${r.flag?'Flagged ✓':'Flag'}</button></div><p class="sub">${q.id} &nbsp; · &nbsp; ${correct} correct from ${answered} checked</p><div class="card">${question(q)}<div class="choices">${q.o.map((o,j)=>`<button class="${checked?(j===q.k?'correct':v===j?'miss':''):v===j?'sel':''}" onclick="selectFree(${j})"><b>${L[j]}</b><span>${html(o)}${checked&&j===v?' · Your choice':''}</span></button>`).join('')}</div>
+ app.innerHTML=`<div class="paper"><div class="row nav"><button onclick="practice('',true)">← Bank</button><button class="pauseBtn" id="pauseFree" onclick="savePractice()">Pause</button><b>${i+1} / ${s.ids.length}</b><button class="${r.flag?'tag':''}" onclick="toggleFlag()">${r.flag?'Flagged ✓':'Flag'}</button></div><p class="sub">${q.id} &nbsp; · &nbsp; ${correct} correct from ${answered} checked</p><div class="card">${question(q)}<div class="choices">${q.o.map((o,j)=>`<button class="${checked?(j===q.k?'correct':v===j?'miss':''):v===j?'sel':''}" onclick="selectFree(${j})"><b>${L[j]}</b><span>${html(o)}${checked&&j===v?' · Your choice':''}</span></button>`).join('')}</div>
  ${checked?`<div class="eyebrow">${v===q.k?'Correct':'Review'} · Best answer ${L[q.k]} ${q.es?' · ES '+q.es:''}</div><p class="why">${html(q.a)}</p>${answerLinks(q)}`:`<button class="main" onclick="checkFree()" ${v===undefined?'disabled':''}>Check answer</button>`}
  </div><div class="row"><button onclick="freeMove(-1)" ${!i?'disabled':''}>Previous</button><button onclick="leaveFree()">End set</button><button class="main" onclick="freeMove(1)">${i+1===s.ids.length?'Finish':'Next →'}</button></div></div>`
 }
@@ -177,11 +184,11 @@ function reviewFree(){filter={book:'',domain:'',mode:'review',es:'',term:'',prot
 function state(k){return store.sets[k]}
 function done(k){return !!state(k)?.done}
 function score(k){return bank[k].filter((q,i)=>state(k).answers[i]===q.k).length}
-function due(k){return Math.ceil((state(k).end-Date.now())/1000)}
+function due(k){return Math.ceil(remainingMs(state(k))/1000)}
 function mmss(v){return Math.floor(v/60)+':'+String(v%60).padStart(2,'0')}
 const risky=(k,i)=>state(k).answers[i]!==bank[k][i].k||state(k).flags[i]||state(k).unsure[i];
 function locked(k){return k.startsWith('M')&&!['A','B'].every(s=>done(k.slice(0,2)+s))}
-function closePaper(k){let s=state(k);if(!s||s.done)return;s.done=true;s.finished=Math.min(Date.now(),s.end);finishRecord(k);save()}
+function closePaper(k){let s=state(k);if(!s||s.done||paperFrozen(k))return;s.done=true;s.finished=Math.min(Date.now(),s.end);finishRecord(k);save()}
 function refresh(){for(const k of Object.keys(store.sets))if(!done(k)&&due(k)<=0)closePaper(k)}
 function launch(k){let n=bank[k].length,t=n*80;return k+' · '+n+' Q · '+mmss(t)}
 function setButton(k){
@@ -202,21 +209,24 @@ function openSet(k,pos=0){
  if(running){alert('Finish '+running+' first. Its timer is still running.');return}
  if(done(k)&&locked(k)){alert('Complete the other paper of this mock to unlock the score and commentary.');return}
  if(!state(k)){delete opts().timer;updateTimer();let now=Date.now();store.sets[k]={start:now,end:now+bank[k].length*80000,answers:{},flags:{},unsure:{},first:{},at:{},idx:0};save()}
- clearView();week=(days.find(d=>d.sets.includes(k))||planDays.find(d=>d.sets.includes(k))).week;active=k;review=done(k);idx=review?pos:state(k).idx;draw();if(!review){clock();interval=setInterval(clock,500)}
+ clearView();week=(days.find(d=>d.sets.includes(k))||planDays.find(d=>d.sets.includes(k))).week;active=k;review=done(k);idx=review?pos:state(k).idx;
+ if(paperFrozen(k)){pausedPaper(k);return}
+ draw();if(!review){interval=setInterval(clock,500);clock()}
 }
-function clock(){if(!active||review)return;let secs=due(active);if(secs<=0){const k=active;closePaper(k);afterPaper(k);return}let pp=document.getElementById('livePace');if(pp)pp.textContent=pacing(active);let t=document.getElementById('clock');if(t){t.textContent=mmss(secs);t.classList.toggle('hot',secs<=120)}}
-function jump(j){if(j<0||j>=bank[active].length)return;idx=j;if(!review){state(active).idx=j;save()}draw();window.scrollTo(0,0)}
-function choose(j){if(review)return;if(due(active)<=0){clock();return}let s=state(active);if(s.first[idx]===undefined){s.first[idx]=j;(s.at??={})[idx]=Math.floor((Date.now()-s.start)/1000)}s.answers[idx]=j;save();draw()}
-function flag(){let s=state(active);s.flags[idx]=!s.flags[idx];s.unsure[idx]=true;save();draw()}
-function submit(){let k=active,n=bank[k].length-Object.keys(state(k).answers).length;if(!confirm('Submit '+k+' with '+n+' unanswered? Answers will be locked.'))return;resultScope='all';closePaper(k);afterPaper(k)}
+function clock(){if(!active||review||paperFrozen(active))return;let secs=due(active);if(secs<=0){const k=active;closePaper(k);afterPaper(k);return}let pp=document.getElementById('livePace');if(pp)pp.textContent=pacing(active);let t=document.getElementById('clock');if(t){t.textContent=mmss(secs);t.classList.toggle('hot',secs<=120)}}
+function jump(j){if(!active||paperFrozen(active)||j<0||j>=bank[active].length)return;idx=j;if(!review){state(active).idx=j;save()}draw();window.scrollTo(0,0)}
+function choose(j){if(!active||review||paperFrozen(active))return;if(due(active)<=0){clock();return}let s=state(active);if(s.first[idx]===undefined){s.first[idx]=j;(s.at??={})[idx]=workingSeconds(s)}s.answers[idx]=j;save();draw()}
+function flag(){if(!active||review||paperFrozen(active))return;if(due(active)<=0)return clock();let s=state(active);s.flags[idx]=!s.flags[idx];s.unsure[idx]=true;save();draw()}
+function submit(){if(!active||review||paperFrozen(active))return;if(due(active)<=0)return clock();let k=active,n=bank[k].length-Object.keys(state(k).answers).length;if(!confirm('Submit '+k+' with '+n+' unanswered? Answers will be locked.'))return;resultScope='all';closePaper(k);afterPaper(k)}
 function question(q){
  let pics=q.images?'<div class="pics">'+q.images.map((v,i)=>'<figure onclick="this.classList.toggle(\'big\')"><img alt="'+html(q.caps[i])+'" src="'+window.PHOTOS[v]+'"><figcaption>'+html(q.caps[i])+'</figcaption></figure>').join('')+'</div>':'';
  return pics+'<p class="stem">'+html(q.s)+'</p>'+(q.table?'<table>'+q.table.map((r,j)=>'<tr>'+r.map(cell=>j?'<td>'+html(cell)+'</td>':'<th>'+html(cell)+'</th>').join('')+'</tr>').join('')+'</table>':'');
 }
 function draw(){
+ if(paperFrozen(active))return pausedPaper(active);
  let k=active,s=state(k),qs=bank[k],n=qs.length,q=qs[idx],v=s.answers[idx],flagged=s.flags[idx],doneN=Object.keys(s.answers).length,rr=review;
  let grid=qs.map((o,j)=>'<button class="'+(rr?(s.answers[j]===o.k?'correct':'miss'):(s.answers[j]!==undefined?'sel':''))+(s.flags[j]?' flagged':'')+(j===idx?' current':'')+'" onclick="jump('+j+')">'+(j+1)+'</button>').join('');
- app.innerHTML='<div class="paper"><div class="row nav"><b>'+k+' &nbsp; '+(idx+1)+' / '+n+'</b><div class="timer" id="clock">'+(rr?'Review':mmss(Math.max(0,due(k))))+'</div>'+(rr?'<button onclick="results()">Results</button>':'<button class="'+(flagged?'tag':'')+'" onclick="flag()">'+(flagged?'Flagged ✓':'Flag')+'</button>')+'</div><div class="sub">'+(rr?html(q.id)+(q.es?' · ES '+q.es:'')+' · '+data.names[q.dom-1]:doneN+' answered · '+(n-doneN)+' blank · '+Object.values(s.flags).filter(Boolean).length+' flagged')+'</div>'+(rr?'':'<div class="pace" id="livePace">'+pacing(k)+'</div>')+'<div class="card">'+question(q)+
+ app.innerHTML='<div class="paper"><div class="row nav"><b>'+k+' &nbsp; '+(idx+1)+' / '+n+'</b><div class="timer" id="clock">'+(rr?'Review':mmss(Math.max(0,due(k))))+'</div>'+(rr?'<button onclick="results()">Results</button>':'<button id="pausePaper" class="pauseBtn" onclick="pausePaper()">Pause</button><button class="'+(flagged?'tag':'')+'" onclick="flag()">'+(flagged?'Flagged ✓':'Flag')+'</button>')+'</div><div class="sub">'+(rr?html(q.id)+(q.es?' · ES '+q.es:'')+' · '+data.names[q.dom-1]:doneN+' answered · '+(n-doneN)+' blank · '+Object.values(s.flags).filter(Boolean).length+' flagged')+'</div>'+(rr?'':'<div class="pace" id="livePace">'+pacing(k)+'</div>')+'<div class="card">'+question(q)+
  '<div class="choices">'+q.o.map((t,j)=>'<button '+(rr?'tabindex="-1"':'onclick="choose('+j+')"')+' class="'+(rr?(j===q.k?'correct':j===v?'miss':''):j===v?'sel':'')+'"><b>'+L[j]+'</b><span>'+html(t)+(rr&&j===v?'  · Your choice':'')+'</span></button>').join('')+'</div>'+
  (rr?'<div class="eyebrow">Best answer '+L[q.k]+' &nbsp; / &nbsp; '+(v===undefined?'Unanswered':v===q.k?'Correct':'Review')+'</div><p class="why">'+html(q.a)+'</p>'+answerLinks(q)+'<label>Reason for review <select onchange="store.errors[qid()]=this.value;(opts().reason??={})[qid()]=this.value;save()">'+['Choose','Knowledge','Misread','Close options','Image or data','Time','Changed answer'].map(t=>'<option '+(store.errors[q.id]===t?'selected':'')+'>'+t+'</option>').join('')+'</select></label>'+shortNote('rule'+q.id,'Which finding makes the closest rival lose?','What would reverse the decision?',1):'')+'</div>'+
  '<div class="row"><button '+(idx?'':'disabled')+' onclick="jump(idx-1)">Previous</button>'+(rr?'<button onclick="nextRisk()">Next error or guess</button>':'<button onclick="nextBlank()">Next blank</button><button onclick="nextWhere(i=>state(active).flags[i])">Next flag</button>')+'<button class="main" '+(idx+1===n?'disabled':'')+' onclick="jump(idx+1)">Next</button></div><details '+(idx+1===n?'open':'')+'><summary>Question navigator · amber line marks flags</summary><div class="grid" style="margin-top:10px">'+grid+'</div></details>'+(rr?'':'<button onclick="submit()">Submit paper</button>')+'</div>'
@@ -239,7 +249,7 @@ function results(){
    if(s.first[i]===q.k&&v!==q.k)loss++;if(s.first[i]!==q.k&&v===q.k)gain++;
    if(observed.includes(k)&&risky(k,i)){let tag=store.errors[q.id]||'Unclassified';tags[tag]=(tags[tag]||0)+1;if(tag!=='Resolved')mistakes.push([k,i,q.id])}});
   if(qs.length>=60)for(let j=0;j<qs.length;j+=30)trios.push(qs.slice(j,j+30).filter((q,i)=>s.answers[j+i]===q.k).length);
-  return '<tr><td><button class="mini" onclick="openSet(\''+k+'\')">'+k+'</button></td><td>'+right+'/'+qs.length+'</td><td>'+un+'</td><td>'+(trios.join(' / ')||'–')+'</td><td>+'+gain+' / −'+loss+'</td><td>'+mmss(Math.floor((s.finished-s.start)/1000))+'</td></tr>'
+  return '<tr><td><button class="mini" onclick="openSet(\''+k+'\')">'+k+'</button></td><td>'+right+'/'+qs.length+'</td><td>'+un+'</td><td>'+(trios.join(' / ')||'–')+'</td><td>+'+gain+' / −'+loss+'</td><td>'+mmss(workingSeconds(s))+(s.pauseCount?' · paused ×'+s.pauseCount:'')+'</td></tr>'
  }).join('');
  const mocks=['M1','M2'].filter(k=>done(k+'A')&&done(k+'B')).map(k=>k+' &nbsp; '+(score(k+'A')+score(k+'B'))+'/180').join(' &nbsp; · &nbsp; ');
  window.retryList=mistakes;app.innerHTML='<div class="row"><h1>Review &amp; progress</h1><a class="btn" href="#settings">Backup &amp; restore</a></div>'+queueCard()+mockReport()+recurring()+atlasSummary()+priorities()+'<details><summary>All collections and practice history</summary>'+allStats()+'</details><h2 class="sep">Timed sets and retests</h2><p class="stats">'+mocks+'</p><p>Each set contributes once. A correct guess still needs review. A full mock appears after both papers have been submitted.</p><div class="card scroll"><h2>Domains by marks lost</h2><div class="grid">'+[['all','All sets'],['recent','Last two mixed papers or sets'],['mocks','Full mocks']].map(pair=>'<button class="mini '+(resultScope===pair[0]?'sel':'')+'" onclick="scopeFilter(\''+pair[0]+'\')">'+pair[1]+'</button>').join('')+'</div><p class="sub">'+(observed.length?'Included sets · '+observed.join(', '):'No eligible sets completed yet.')+'</p><p class="sub">The final column counts wrong, unflagged answers. A small sample can be misleading. Look for a recurring decision after at least 15 attempts.</p><table><tr><th>Domain</th><th>Correct</th><th>Lost</th><th>Unflagged misses</th></tr>'+counts.map((v,i)=>[...v,i]).filter(z=>z[0]).sort((a,b)=>(b[0]-b[1])-(a[0]-a[1])).map(([n,c,u,j])=>'<tr><td>'+data.names[j]+'</td><td>'+c+'/'+n+'</td><td>'+(n-c)+'</td><td>'+u+'</td></tr>').join('')+'</table></div><div class="card"><h2>Submitted sets</h2><p class="sub">Select a set to inspect its answers. The 30s column shows correct answers in each consecutive group of 30. Changes show marks gained and lost by switching answers.</p><div style="overflow:auto"><table><tr><th>Set</th><th>Score</th><th>Blank</th><th>30s</th><th>Changes</th><th>Time</th></tr>'+stats+'</table></div></div>'+
@@ -264,7 +274,7 @@ function resources(){
 let pagesPromise,pdfEngine,activePDF,pdfName,lastSearch='',textView=false;
 function loadText(){
  if(!pagesPromise)pagesPromise=new Promise((resolve,reject)=>{
-  const el=document.createElement('script');el.src='pages.js?v=1212plan3';el.onload=()=>resolve(window.PAGES);el.onerror=()=>{pagesPromise=null;reject(Error('Text index unavailable'))};document.head.append(el)
+  const el=document.createElement('script');el.src='pages.js?v=1212pause1';el.onload=()=>resolve(window.PAGES);el.onerror=()=>{pagesPromise=null;reject(Error('Text index unavailable'))};document.head.append(el)
  });
  return pagesPromise
 }
@@ -351,7 +361,7 @@ async function searchPages(f){
 }
 
 function settings(){
- app.innerHTML=`<div class="over">Study tools</div><h1>Offline &amp; backups</h1>
+ app.innerHTML=`<div class="over">Study tools</div><h1>Offline &amp; backups</h1>${activityStrip()}
  <section class="card"><h2>Save the website on this device</h2><p>On GitHub Pages, save the full collection including all PDFs, search data and images. Keep this tab open until the check finishes. Reopen the same address and browser when offline.</p><button class="main" id="downloadAll" onclick="cacheAll()">Save for offline use</button> <span id="cacheState" role="status"></span><div class="bar"><i id="savedBar" style="width:0%"></i></div><p class="sub">Allow about 90 MB. Your browser may clear saved files if storage runs low. Export your progress regularly.</p></section>
  <section class="card"><h2>Move progress between devices</h2><p>Answers, flags, notes and timed scores are stored in this browser. Use the progress file when switching between your computer and your phone. The import also accepts the November F Pros website and the 47-day standalone calendar.</p><button onclick="backup()">Export progress</button><p class="sub">Choose a saved JSON file to restore.</p><input type="file" accept=".json" onchange="restore(this)" aria-label="Restore progress"></section>
  <section class="card"><h2>Exam timing</h2><p>Allow 120 minutes per 90-question paper. Aim for Q30 by 36 minutes, Q60 by 72 and Q90 by 108. Use the remaining 12 minutes for review. Answer every question.</p><a href="plan.pdf" target="_blank" rel="noopener">Open the 47-day study guide ↗</a></section>`
@@ -361,12 +371,18 @@ function backup(){
 }
 function validatePlan(s){
  if(s?.coach){
-  const x=s.coach;if(typeof x!=='object'||Array.isArray(x))throw Error();
+  const x=s.coach;
+  if(x.parkedRecall){let {ids,turn,pick}=x.parkedRecall;
+   if(!Array.isArray(ids)||!ids.every(id=>scheduled.has(id))||!Number.isInteger(turn)||!ids[turn]||pick!==null&&(!Number.isInteger(pick)||!L[pick]))throw Error()
+  }
+  if(typeof x!=='object'||Array.isArray(x))throw Error();
   for(let [id,r] of Object.entries(x.tries||{}))if(!scheduled.has(id)||![1,2].includes(r.stage)||!Number.isFinite(r.failed)||!/^\d{4}-\d{2}-\d{2}$/.test(r.next)||!Number.isFinite(Date.parse(r.next)))throw Error();
  }
  if(!s||!s.ticks||!s.errors||typeof s.sets!=='object')throw Error();
  for(const [k,z] of Object.entries(s.sets)){
   if(!Object.hasOwn(bank,k)||!z.answers||!z.flags||!z.unsure||!z.first||!Number.isFinite(z.end)||!Number.isFinite(z.start)||!Number.isInteger(z.idx)||!bank[k][z.idx])throw Error();
+  if(z.pausedAt!=null&&(!Number.isFinite(z.pausedAt)||z.done||z.end<=z.pausedAt))throw Error();
+  if(z.breakMs!=null&&!Number.isFinite(z.breakMs)||z.pauseCount!=null&&(!Number.isSafeInteger(z.pauseCount)||z.pauseCount<0))throw Error();
   for(const [i,v] of Object.entries(z.answers))if(!bank[k][i]||!Number.isInteger(v)||!L[v])throw Error()
  }
  if(!Object.values(s.errors).every(v=>['Choose','Knowledge','Misread','Close options','Image or data','Time','Changed answer','Resolved'].includes(v)))throw Error()
@@ -465,7 +481,7 @@ function home(w=week,date){
  clearView();nav('plan');refresh();week=w;
  history.replaceState(null,'','#plan/'+w+(date?'/'+date:''));
  const list=days.filter(z=>z.week===w),n=list.reduce((s,z)=>s+z.num,0),mins=list.reduce((s,z)=>s+z.mins,0);
- app.innerHTML='<div class="over">12 December – 28 January · London</div><div class="row"><h1>Revision plan</h1>'+readLink('plan',1,'Original plan ↗')+'</div><div class="wk">'+data.weeks.map((s,j)=>'<button class="'+(j===w?'sel':'')+'" onclick="go(\'plan/'+j+'\')">Week '+(j+1)+'</button>').join('')+'</div><h2>'+data.weeks[w]+'</h2><p>'+n+' SBAs · '+Math.floor(mins/60)+' h '+(mins%60)+' min · '+list.filter(z=>store.ticks[z.date]).length+' / '+list.length+' reviewed</p><p class="sub">'+html(data.details[w])+' Start begins the clock immediately. Open session for instructions and review.</p>'+([4,5].includes(w)?splitControl(w*7):'')+list.map(z=>scheduleCard(days.indexOf(z))).join('');
+ app.innerHTML='<div class="over">12 December – 28 January · London</div><div class="row"><h1>Revision plan</h1>'+readLink('plan',1,'Original plan ↗')+'</div><div class="wk">'+data.weeks.map((s,j)=>'<button class="'+(j===w?'sel':'')+'" onclick="go(\'plan/'+j+'\')">Week '+(j+1)+'</button>').join('')+'</div><h2>'+data.weeks[w]+'</h2><p>'+n+' SBAs · '+Math.floor(mins/60)+' h '+(mins%60)+' min · '+list.filter(z=>store.ticks[z.date]).length+' / '+list.length+' reviewed</p><p class="sub">'+html(data.details[w])+' Start begins the timer. Pause saves your place and stops the clock until you tap Resume.</p>'+([4,5].includes(w)?splitControl(w*7):'')+list.map(z=>scheduleCard(days.indexOf(z))).join('');
  if(date)document.getElementById('d'+date)?.scrollIntoView({block:'center'})
 }
 function splitControl(i){
@@ -478,19 +494,122 @@ function targets(i){
 function focusTimer(minutes,label){
  let finish=Date.now()+minutes*60000;opts().timer={finish,label};save();updateTimer()
 }
-function updateTimer(){
- let t=opts().timer,box=document.getElementById('focusClock');if(!t){box?.remove();return}
- if(!box){box=document.createElement('div');box.id='focusClock';document.body.append(box)}
- box.hidden=!!(active&&!review);
- box.innerHTML='<b>'+html(t.label)+' · '+(t.finish>Date.now()?mmss(Math.ceil((t.finish-Date.now())/1000)):'Time up')+'</b> <button class="mini" onclick="delete opts().timer;save();updateTimer()">End</button>'
+function remainingMs(s,now=Date.now()){return s.end-(s.pausedAt??now)}
+function workingSeconds(s,now=Date.now()){
+ return Math.max(0,Math.floor(((s.finished??s.pausedAt??now)-s.start-(s.breakMs||0))/1000))
 }
+function paperFrozen(k){return !!k&&state(k)?.pausedAt!=null}
+function pausePaper(){
+ const k=active||running(),s=state(k),t=Date.now();
+ if(!s||s.done||paperFrozen(k))return;
+ if(remainingMs(s,t)<=0){closePaper(k);afterPaper(k);return}
+ s.pausedAt=t;
+ s.pauseCount=(s.pauseCount||0)+1;
+ save();
+ if(location.hash==='#settings')history.replaceState(null,'','#plan');
+ openSet(k)
+}
+function resumePaper(){
+ const k=running(),s=state(k);if(!s||!paperFrozen(k))return;
+ const delta=Date.now()-s.pausedAt;
+ s.end+=delta;
+ s.breakMs=(s.breakMs||0)+delta;
+ delete s.pausedAt;
+ save();
+ if(location.hash==='#settings')history.replaceState(null,'','#plan');
+ openSet(k)
+}
+function pauseScreen(title,position,summary,button,action,left=''){
+ scrollTo(0,0);
+ app.innerHTML='<section class="pausePanel card" aria-labelledby="pausedTitle"><div class="pauseMark" aria-hidden="true"><i></i><i></i></div><div class="over">'+html(title)+'</div><h1 id="pausedTitle">Session paused</h1>'+
+ (left?'<div class="frozen"><b>'+html(left)+'</b> remaining</div>':'')+
+ '<h2>'+html(position)+'</h2><p class="sub">'+html(summary)+'</p>'+
+ '<button class="main" id="continueSession" onclick="'+action+'"><span aria-hidden="true">▶</span> '+html(button)+'</button>'+
+ '<p class="sub">'+(document.querySelector('#warn').textContent?'Keep this tab open. Export your progress before closing.':'You can close this tab and return in the same browser on this device.')+'</p><button class="mini" onclick="backup()">Export progress</button></section>';
+}
+function pausedPaper(k){
+ const s=state(k);
+ pauseScreen('Timed SBA · '+k,'Question '+(s.idx+1)+' of '+bank[k].length,
+ Object.keys(s.answers).length+' answered · '+Object.values(s.flags).filter(Boolean).length+' flagged · '+mmss(workingSeconds(s))+' active time',
+ 'Resume paper','resumePaper()',mmss(due(k)))
+}
+function pauseInfo(k){
+ const s=state(k);
+ if(!s?.pauseCount)return '';
+ return '<p class="sub">'+s.pauseCount+' pause'+(s.pauseCount===1?'':'s')+' · '+mmss(Math.floor((s.breakMs||0)/1000))+' excluded from active time.</p>'
+}
+function savePractice(){
+ const s=study.current;if(!s)return;
+ s.parked=true;freezeFocus('practice');save();
+ history.replaceState(null,'','#paused-practice');route()
+}
+function parkedPractice(){
+ const s=study.current;if(!s?.parked)return practice();
+ nav('quiz');
+ pauseScreen('Untimed practice','Question '+(s.idx+1)+' of '+s.ids.length,Object.keys(s.checked).length+' checked · Your selections and flags are saved.','Resume practice','showStudy()')
+}
+let recallChoice=null;
+function parkRecall(){
+ opts().parkedRecall={ids:round.map(v=>v.id),turn,pick:answered?recallChoice:null};
+ freezeFocus('recall');save();history.replaceState(null,'','#paused-recall');route()
+}
+function parkedRecall(){
+ const p=opts().parkedRecall;if(!p)return queueView();
+ nav('results');pauseScreen('Delayed retest','Recall '+(p.turn+1)+' of '+p.ids.length,'Your retest is saved. Original paper scores stay unchanged.','Resume retest','resumeRecall()')
+}
+function resumeRecall(){
+ const p=opts().parkedRecall;if(!p)return queueView();
+ const remaining=new Map(retests().map(v=>[v.id,v]));
+ round=p.ids.map(id=>remaining.get(id));turn=p.turn;
+ while(turn<round.length&&!round[turn])turn++;
+ round=round.filter((v,i)=>i<turn||v);
+ delete opts().parkedRecall;thawFocus('recall');save();
+ history.replaceState(null,'','#retest');renderTrial();
+ if(turn===p.turn&&p.pick!==null&&turn<round.length)trialAnswer(p.pick,true)
+}
+function parkedLinks(){
+ return (study.current?.parked?'<a class="btn" href="#paused-practice">Resume practice · Q'+(study.current.idx+1)+'</a>':'')+
+ (opts().parkedRecall?'<a class="btn" href="#paused-recall">Resume retest</a>':'')
+}
+function freezeFocus(owner){
+ const t=opts().timer,now=Date.now();
+ if(t&&t.left==null&&t.finish>now){t.left=t.finish-now;t.owner=owner;save();updateTimer()}
+}
+function thawFocus(owner){
+ const t=opts().timer;if(!t||t.left==null||t.owner!==owner)return;
+ t.finish=Date.now()+t.left;delete t.left;delete t.owner;save();updateTimer()
+}
+function switchFocus(){
+ const t=opts().timer;if(!t)return;
+ if(t.left!=null)thawFocus(t.owner);else freezeFocus('timer')
+}
+function updateTimer(){
+ const t=opts().timer;let box=document.getElementById('focusClock');
+ if(!t){box?.remove();return}
+ if(!box){
+  box=document.createElement('div');box.id='focusClock';
+  box.innerHTML='<b></b> <button class="mini" id="toggleFocus" onclick="switchFocus()"></button> <button class="mini" onclick="delete opts().timer;save();updateTimer()">End</button>';
+  document.body.append(box)
+ }
+ box.hidden=!!(active&&!review);
+ const left=t.left??(t.finish-Date.now()),toggle=box.querySelector('#toggleFocus');
+ box.querySelector('b').textContent=t.label+' · '+(left>0?mmss(Math.ceil(left/1000)):'Time up');
+ toggle.hidden=left<=0;toggle.textContent=t.left==null?'Pause':'Resume'
+}
+function activityStrip(){
+ const k=running();
+ if(!k)return '';
+ return '<div class="notice row"><b>'+html(k)+' · '+(paperFrozen(k)?'Paused':'Clock running')+'</b><div class="grid">'+
+ (paperFrozen(k)?'<button class="main" onclick="resumePaper()">Resume paper</button>':'<button class="pauseBtn" onclick="pausePaper()">Pause</button><a href="#plan">Return to paper</a>')+'</div></div>'
+}
+
 const timerButton=(n,label)=>'<button class="mini" onclick="focusTimer('+n+',\''+label+'\')">'+label+' · '+n+' min</button>';
 function dayPage(i){
  nav('plan');let d=days[i],tasks=targets(i),src=tasks.filter(k=>done(k)&&!locked(k)),complete=d.sets.every(done),mock=d.sets.some(k=>k[0]==='M'),topic=d.sets.some(k=>k[0]==='T'),atlas=d.sets[0]?.[0]==='V',long=d.num===90||mock;
  let x='<div class="row"><a href="#plan/'+d.week+'">← Week '+(d.week+1)+'</a><div class="grid">'+(i?'<a class="btn mini" href="#day/'+(i-1)+'">Previous</a>':'')+(i<47?'<a class="btn mini" href="#day/'+(i+1)+'">Next day →</a>':'')+'</div></div><div class="over sep">'+d.day+' · '+(d.mins?d.mins+' minutes'+(d.mins===240?' + break':''):'London')+'</div><h1>'+html(d.title)+'</h1><p>'+html(d.task)+'</p>';
  if([28,35].includes(i)&&!state(d.sets[0]))x+=splitControl(i);
  if(d.sets.length){
-  x+='<section class="card"><h2>'+d.num+' timed SBAs</h2><p class="sub">'+(mock?'Take a short break between papers. Both scores stay hidden until submission of B.':topic?'Sit T for 40 minutes. After a break, check misses and guesses, then take C before opening the reference books.':d.num===60?'Aim for Q30 in 36 minutes and Q60 in 72. Keep eight minutes for checks.':d.num===30?'Use 36 minutes for the first pass and four to check.':'Aim for Q30, Q60 and Q90 at 36, 72 and 108 minutes.')+' The timer continues if you leave.</p><div class="grid">'+d.sets.map(setButton).join(' ')+'</div></section>'
+  x+='<section class="card"><h2>'+d.num+' timed SBAs</h2><p class="sub">'+(mock?'Take a short break between papers. Both scores stay hidden until submission of B.':topic?'Sit T for 40 minutes. After a break, check misses and guesses, then take C before opening the reference books.':d.num===60?'Aim for Q30 in 36 minutes and Q60 in 72. Keep eight minutes for checks.':d.num===30?'Use 36 minutes for the first pass and four to check.':'Aim for Q30, Q60 and Q90 at 36, 72 and 108 minutes.')+' Tap Pause before leaving to freeze the timer and save your place. Otherwise the clock keeps running.</p><div class="grid">'+d.sets.map(setButton).join(' ')+'</div></section>'
  }
  if(mock&&paired())x+=pairCard();
  if(!long&&i<44&&![13,20,27,34,41].includes(i)){
@@ -533,7 +652,7 @@ function paperSummary(k){
  let slow=bank[k].map((_,i)=>i).filter(i=>s.at?.[i]-(i?s.at?.[i-1]:0)>80);
  let switchLoss=bank[k].filter((q,i)=>s.first[i]===q.k&&s.answers[i]!==q.k).length;
  const link=i=>'<button class="mini" onclick="openSet(\''+k+'\','+i+')">Q'+(i+1)+'</button>';
- return '<div class="block"><h3>'+k+' · '+score(k)+' / '+bank[k].length+'</h3><p class="sub">'+bl+' blank · '+g+' lucky correct · '+m.filter(y=>!y.flag&&!y.blank).length+' unflagged misses · '+switchLoss+' lost on change</p>'+checkpoints(k)+'<p class="sub">Lost marks · '+(Object.entries(tags).sort((a,b)=>b[1]-a[1]).map(([a,n])=>html(a)+' '+n).join(' · ')||'None')+'</p><div class="grid">'+(m.length?'<button class="main" onclick="openSet(\''+k+'\','+(m.find(y=>!y.tag||y.tag==='Choose')||m[0]).i+')">Review misses &amp; guesses</button>':'')+setButton(k)+'</div>'+(slow.length?'<details><summary>Slow first choices · '+slow.length+'</summary><p class="sub">Over 80 seconds between adjacent first picks. Skips and revisits can distort this estimate.</p><div class="grid">'+slow.map(link).join(' ')+'</div></details>':'')+'</div>'
+ return '<div class="block"><h3>'+k+' · '+score(k)+' / '+bank[k].length+'</h3>'+pauseInfo(k)+'<p class="sub">'+bl+' blank · '+g+' lucky correct · '+m.filter(y=>!y.flag&&!y.blank).length+' unflagged misses · '+switchLoss+' lost on change</p>'+checkpoints(k)+'<p class="sub">Lost marks · '+(Object.entries(tags).sort((a,b)=>b[1]-a[1]).map(([a,n])=>html(a)+' '+n).join(' · ')||'None')+'</p><div class="grid">'+(m.length?'<button class="main" onclick="openSet(\''+k+'\','+(m.find(y=>!y.tag||y.tag==='Choose')||m[0]).i+')">Review misses &amp; guesses</button>':'')+setButton(k)+'</div>'+(slow.length?'<details><summary>Slow first choices · '+slow.length+'</summary><p class="sub">Over 80 seconds between adjacent first picks. Skips and revisits can distort this estimate.</p><div class="grid">'+slow.map(link).join(' ')+'</div></details>':'')+'</div>'
 }
 function mockReport(){
  return ['M1','M2'].filter(m=>done(m+'A')&&done(m+'B')).map(m=>'<details><summary>'+m+' · '+(score(m+'A')+score(m+'B'))+' / 180 · compare A and B</summary>'+paperSummary(m+'A')+paperSummary(m+'B')+'</details>').join('')
@@ -585,25 +704,25 @@ function queueCard(i=-1){
 let round=[],turn=0,answered=false;
 function queueView(){
  nav('results');let r=retests();
- app.innerHTML='<div class="row"><h1>Retest queue</h1><a href="#results">Study progress</a></div>'+queueCard()+'<p>Prioritise repeat errors and unflagged misses. Early practice keeps the scheduled date. A failed recall returns in two days. After the first successful recall, the next check is at least seven days from the paper and at least one day later.</p><div class="grid">'+['due','confident','repeat','all'].map((v,j)=>'<button onclick="drill(5,\''+v+'\')">'+['Due now','Unflagged misses','Repeat misses','Any five'][j]+'</button>').join('')+'</div><div class="card">'+(r.length?r.map(v=>'<div class="row listing"><b>'+v.k+' · Q'+(v.i+1)+'</b><span class="sub">'+(v.ready?'Due':'Next')+' '+labelDate(v.dueDate)+' · check '+v.stage+' / 2</span><button class="mini" onclick="drill(1,\'one\',\''+v.id+'\')">Try</button></div>').join(''):'No open misses or guesses yet.')+'</div>'
+ app.innerHTML='<div class="row"><h1>Retest queue</h1>'+parkedLinks()+'<a href="#results">Study progress</a></div>'+queueCard()+'<p>Prioritise repeat errors and unflagged misses. Early practice keeps the scheduled date. A failed recall returns in two days. After the first successful recall, the next check is at least seven days from the paper and at least one day later.</p><div class="grid">'+['due','confident','repeat','all'].map((v,j)=>'<button onclick="drill(5,\''+v+'\')">'+['Due now','Unflagged misses','Repeat misses','Any five'][j]+'</button>').join('')+'</div><div class="card">'+(r.length?r.map(v=>'<div class="row listing"><b>'+v.k+' · Q'+(v.i+1)+'</b><span class="sub">'+(v.ready?'Due':'Next')+' '+labelDate(v.dueDate)+' · check '+v.stage+' / 2</span><button class="mini" onclick="drill(1,\'one\',\''+v.id+'\')">Try</button></div>').join(''):'No open misses or guesses yet.')+'</div>'
 }
 function drill(n,mode,id){
+ if(opts().parkedRecall&&!confirm('Replace the paused retest with a new one?'))return;
  const r=retests();round=r.filter(v=>mode==='one'?v.id===id:mode==='due'?v.ready:mode==='confident'?v.miss&&!v.blank&&!v.flag:mode==='repeat'?v.failed||v.miss&&r.some(t=>t.id!==v.id&&t.miss&&v.q.es&&t.q.es===v.q.es):mode==='miss'?v.miss:true).slice(0,n);
  if(!round.length){alert('No matching items. Keep the session light.');return}
- turn=0;history.replaceState(null,'','#retest');renderTrial()
+ if(opts().parkedRecall){delete opts().parkedRecall;thawFocus('recall');save()}turn=0;history.replaceState(null,'','#retest');renderTrial()
 }
 function renderTrial(){
- clearView();nav('results');answered=false;
+ clearView();nav('results');answered=false;recallChoice=null;
  if(turn>=round.length){queueView();app.insertAdjacentHTML('afterbegin','<div class="notice">Finished '+round.length+' retests. Your paper scores are unchanged.</div>');return}
  const v=round[turn],q=v.q;
- app.innerHTML='<div class="paper"><div class="row"><b>Recall '+(turn+1)+' / '+round.length+'</b><a href="#retest" onclick="event.preventDefault();route()">End</a></div><div class="card">'+question(q)+'<p class="sub">Choose unaided. Name the decisive finding and the strongest alternative before you reveal the answer.</p><div class="choices">'+q.o.map((t,j)=>'<button onclick="trialAnswer('+j+')"><b>'+L[j]+'</b><span>'+html(t)+'</span></button>').join('')+'</div><div id="feedback"></div></div></div>'
+ app.innerHTML='<div class="paper"><div class="row nav"><b>Recall '+(turn+1)+' / '+round.length+'</b><button class="pauseBtn" id="pauseRecall" onclick="parkRecall()">Pause</button><a href="#retest" onclick="event.preventDefault();route()">End</a></div><div class="card">'+question(q)+'<p class="sub">Choose unaided. Name the decisive finding and the strongest alternative before you reveal the answer.</p><div class="choices">'+q.o.map((t,j)=>'<button onclick="trialAnswer('+j+')"><b>'+L[j]+'</b><span>'+html(t)+'</span></button>').join('')+'</div><div id="feedback"></div></div></div>'
 }
-function trialAnswer(j){
- if(answered)return;answered=true;
+function trialAnswer(j,replay=false){
+ if(answered)return;answered=true;recallChoice=j;
  const v=round[turn],q=v.q,ok=j===q.k;
  document.querySelectorAll('.choices button').forEach((b,i)=>{b.disabled=true;if(i===q.k)b.classList.add('correct');else if(i===j)b.classList.add('miss')});
- logAnswer(q,j,true);
- if(!ok)recordTrial(v,false);save();
+ if(!replay){logAnswer(q,j,true);if(!ok)recordTrial(v,false);save()}
  let box=document.getElementById('feedback');box.innerHTML='<h3>'+(ok?'Correct':'Revisit this decision')+' · '+L[q.k]+'</h3><p class="why">'+html(q.a)+'</p>'+answerLinks(q)+shortNote('rule'+q.id,'Decisive finding and closest rival')+'<div class="grid sep">'+(ok?'<button class="main" onclick="advanceTrial(true)">I can explain it unaided</button><button onclick="advanceTrial(false)">Guessed</button>':'<button class="main" onclick="advanceTrial()">Next →</button>')+'</div>';
  box.scrollIntoView({block:'nearest'})
 }
@@ -626,19 +745,23 @@ function london(){
  app.innerHTML='<div class="row"><h1>London decision sheet</h1><button onclick="window.print()">Print / Save PDF</button></div><div class="grid">'+readLink('companion-i',35,'Series I · 35')+readLink('companion-ii',72,'Series II · 72')+'</div><p>Keep one short decision per domain. Cover your notes and recall the finding that changes the answer.</p><button onclick="app.classList.toggle(\'conceal\')">Hide / reveal my rules</button><section class="card sheetRules">'+data.names.map((s,j)=>'<div class="line"><b>'+(j+1)+' · '+s+'</b><small>'+html(prompts[j])+'</small><input type="text" maxlength="110" aria-label="'+s+'" placeholder="My rule" value="'+html(notes()['d'+j]||'')+'" oninput="notes().d'+j+'=this.value;save();this.nextElementSibling.textContent=this.value"><span class="printOnly">'+html(notes()['d'+j]||'')+'</span></div>').join('')+'<p><b>Q30 · 36 min &nbsp; / &nbsp; Q60 · 72 &nbsp; / &nbsp; Q90 · 108 &nbsp; / &nbsp; Submit · 120</b></p>'+shortNote('leads','Two lead-ins I misread','First action vs definitive management')+'</section><details><summary>My saved decision notes</summary>'+Object.entries(notes()).filter(([k,v])=>/^(rule|day)/.test(k)&&v).map(([k,v])=>'<p><b>'+html(k.startsWith('day')?days[+k.slice(3)]?.day:k.slice(4))+'</b> · '+html(v)+'</p>').join('')+'</details>'
 }
 function pacing(k){
- const s=state(k),n=bank[k].length,elapsed=Math.max(0,Math.floor((Date.now()-s.start)/1000));
+ const s=state(k),n=bank[k].length,elapsed=Math.max(0,workingSeconds(s));
  if(n<30)return 'Answer every question. Flag uncertain choices.';
  let next=[30,60,90].find(j=>j<=n&&s.at?.[j-1]==null);
  if(!next||elapsed>=n*72)return 'Review · '+(n-Object.keys(s.answers).length)+' blank · '+Object.values(s.flags).filter(Boolean).length+' flagged';
  return 'Q'+next+' by '+mmss(next*72)+' · '+mmss(elapsed)+' elapsed · '+(elapsed<=next*72?mmss(next*72-elapsed)+' to target':'behind target')
 }
 function weeklyActions(){
- return '<div class="grid quick"><a class="btn" href="#retest">Retests · '+retests().filter(v=>v.ready).length+' due</a><a class="btn" href="#sheet">London sheet</a><a class="btn" href="#cases">Historical cases</a>'+readLink('plan',1,'47-day PDF')+'</div>'
+ return '<div class="grid quick">'+parkedLinks()+'<a class="btn" href="#retest">Retests · '+retests().filter(v=>v.ready).length+' due</a><a class="btn" href="#sheet">London sheet</a><a class="btn" href="#cases">Historical cases</a>'+readLink('plan',1,'47-day PDF')+'</div>'
 }
 function alignDate(){
  let t=dateKey();if(t===today)return;today=t;todayIndex=Math.min(47,days.filter(d=>d.date<today).length);week=Math.floor(todayIndex/7);if(!active&&['','#home'].includes(location.hash))route()
 }
 setInterval(()=>{updateTimer();alignDate()},1000);
+window.addEventListener('pageshow',e=>{
+ if(!e.persisted)return;
+ store=readSaved(storageKey,store);study=readSaved(newKey,study);route()
+});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){alignDate();if(active&&!review)clock()}});
 function recurring(){
  if(!done('M1B')||!done('M2B')||locked('M2B')||locked('M1B'))return '';
