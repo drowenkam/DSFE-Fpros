@@ -1,7 +1,7 @@
 const files=["advanced.pdf", "app.js", "arch.svg", "atlas-answers.pdf", "atlas-questions.pdf", "bank.js", "book-iii.pdf", "book1-answers.pdf", "book1-questions.pdf", "book2-answers.pdf", "book2-questions.pdf", "catalog.js", "combined-sba.pdf", "companion-i.pdf", "companion-ii.pdf", "conservative.pdf", "dashboard.html", "historical-1.pdf", "historical-2.pdf", "images.js", "index.html", "mandibular-overdenture.pdf", "maxillary-overdenture.pdf", "medical.pdf", "notebook.pdf", "notes.html", "pages.js", "pdf-engine.js", "pdf-worker.js", "pdfjs-license.txt", "plan.pdf", "sba.html", "site.css", "supplement.pdf", "tmd-140.pdf", "trauma-viva.pdf", "trauma.pdf", "viva.pdf"];
 const scope=new URL(self.registration.scope);
 const prefix='fpros-20261212-'+scope.pathname;
-const cacheName=prefix+'-v1';
+const cacheName=prefix+'-revision3';
 const core=['index.html','site.css','bank.js','catalog.js','images.js','app.js','arch.svg'];
 const uri=file=>new URL(file,scope).href;
 async function fill(cache,file){
