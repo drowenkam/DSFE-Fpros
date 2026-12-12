@@ -1,5 +1,45 @@
-const VERSION='2026-11-28-r2', SCOPE=new URL(self.registration.scope).pathname, CORE='fpros-core-'+VERSION+'-'+SCOPE, ALL='fpros-all-'+VERSION+'-'+SCOPE;
-const ASSETS=['./','index.html','dashboard.html','notes.html','sba.html','site.css?v=20261128r2','app.js?v=20261128r2','bank.js?v=20261128r2','notes-data.js?v=20261128r2'];
-self.addEventListener('install',e=>e.waitUntil(caches.open(CORE).then(c=>c.addAll(ASSETS)).then(()=>self.skipWaiting())));
-self.addEventListener('activate',e=>e.waitUntil((async()=>{for(let k of await caches.keys()){if(k.startsWith('fpros-')&&k.endsWith('-'+SCOPE)&&k!==CORE&&k!==ALL)await caches.delete(k)}await self.clients.claim()})()));
-self.addEventListener('fetch',e=>{let r=e.request;if(r.method!=='GET'||new URL(r.url).origin!==self.location.origin)return;let u=new URL(r.url);if(!u.pathname.startsWith(new URL(self.registration.scope).pathname))return;e.respondWith((async()=>{let a=await caches.open(ALL),c=await caches.open(CORE);let cached=await a.match(r,{ignoreSearch:r.mode==='navigate'})||await c.match(r,{ignoreSearch:r.mode==='navigate'});if(r.mode==='navigate'){try{let n=await fetch(r);if(n.ok)return n;}catch{}return cached||await c.match('index.html')||Response.error();}if(cached){let range=r.headers.get('range');if(range&&u.pathname.endsWith('.pdf')){let bytes=await cached.arrayBuffer(),m=/^bytes=(\d+)-(\d*)$/.exec(range);if(m){let start=Number(m[1]),end=Math.min(m[2]?Number(m[2]):bytes.byteLength-1,bytes.byteLength-1);if(start<=end)return new Response(bytes.slice(start,end+1),{status:206,headers:{'Content-Type':'application/pdf','Content-Range':`bytes ${start}-${end}/${bytes.byteLength}`,'Content-Length':end-start+1,'Accept-Ranges':'bytes'}});}}return cached;}return fetch(r)})())});
+const files=["advanced.pdf", "app.js", "arch.svg", "atlas-answers.pdf", "atlas-questions.pdf", "bank.js", "book-iii.pdf", "book1-answers.pdf", "book1-questions.pdf", "book2-answers.pdf", "book2-questions.pdf", "catalog.js", "combined-sba.pdf", "companion-i.pdf", "companion-ii.pdf", "conservative.pdf", "dashboard.html", "historical-1.pdf", "historical-2.pdf", "images.js", "index.html", "mandibular-overdenture.pdf", "maxillary-overdenture.pdf", "medical.pdf", "notebook.pdf", "notes.html", "pages.js", "pdf-engine.js", "pdf-worker.js", "pdfjs-license.txt", "plan.pdf", "sba.html", "site.css", "supplement.pdf", "tmd-140.pdf", "trauma-viva.pdf", "trauma.pdf", "viva.pdf"];
+const scope=new URL(self.registration.scope);
+const prefix='fpros-20261212-'+scope.pathname;
+const cacheName=prefix+'-v1';
+const core=['index.html','site.css','bank.js','catalog.js','images.js','app.js','arch.svg'];
+const uri=file=>new URL(file,scope).href;
+async function fill(cache,file){
+ const url=uri(file);
+ const resp=await fetch(url,{cache:'reload'});
+ if(!resp.ok || (file.endsWith('.pdf')&&!resp.headers.get('Content-Type')?.includes('pdf')))throw Error(file);
+ await cache.put(url,resp)
+}
+self.addEventListener('install',e=>e.waitUntil((async()=>{
+ const cache=await caches.open(cacheName);
+ await Promise.all(core.map(f=>fill(cache,f)));
+ await self.skipWaiting()
+})()));
+self.addEventListener('activate',e=>e.waitUntil((async()=>{
+ await self.clients.claim();
+ for(let k of await caches.keys())if(k!==cacheName&&k.startsWith(prefix))await caches.delete(k)
+})()));
+self.addEventListener('message',e=>{
+ if(e.data?.type!=='save'||!e.ports[0])return;
+ e.waitUntil((async()=>{
+  let cache=await caches.open(cacheName),i=0;
+  for(const file of files){
+   try{
+    if(!(await cache.match(uri(file))))await fill(cache,file);
+    if(!(await cache.match(uri(file))))throw Error(file);
+    e.ports[0].postMessage({i:++i,n:files.length})
+   }catch(err){e.ports[0].postMessage({error:file});return}
+  }
+ })())
+});
+self.addEventListener('fetch',e=>{
+ const u=new URL(e.request.url);
+ if(e.request.method!=='GET'||u.origin!==scope.origin||!u.pathname.startsWith(scope.pathname))return;
+ const file=u.pathname.slice(scope.pathname.length)||'index.html';
+ if(!files.includes(file))return;
+ e.respondWith((async()=>{
+  const cache=await caches.open(cacheName),cached=await cache.match(uri(file));
+  if(cached)return cached;
+  return fetch(e.request)
+ })())
+})
